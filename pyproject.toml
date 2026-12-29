@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "layout-helper"
+version = "0.1.0"
+description = "Layout 助手：嘉立创 PCB 本地检查与预演工作台"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{name = "胡太志"}]
+dependencies = []
+
+[project.scripts]
+layout-helper = "layout_helper.__main__:main"
+
+[tool.setuptools]
+packages = ["layout_helper"]
+
+[tool.setuptools.package-data]
+layout_helper = ["web/*.html", "web/*.js", "web/*.css", "web/*.epcb2"]

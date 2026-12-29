@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Layout 助手</title><link rel="stylesheet" href="/workbench.css"><script defer src="/workbench.js"></script></head>
+<body>
+<header class="mast">
+  <div class="titlebar">
+    <div class="identity"><span class="mark" aria-hidden="true">↳</span><h1>Layout 助手</h1></div>
+    <span class="eyebrow">PCB 检查与复核</span>
+  </div>
+  <div class="toolbar" role="group" aria-label="工程操作">
+    <div class="sources"><button id="browse" class="solid">打开工程</button><button id="folder">选择目录</button><button id="connect">连接画布</button></div>
+    <div class="line"><span id="source-kind" class="pill">等待载入</span><button id="theme" aria-pressed="false">夜间外观</button></div>
+  </div>
+</header>
+<main class="room">
+  <section class="drawing" aria-label="板卡画板">
+    <div class="board-head"><div><div class="eyebrow">板卡视图</div><h2 id="board-name">尚未打开板卡</h2><p id="board-path">支持嘉立创目录工程、归档和板文件</p></div><div class="board-select"><select id="file-choice" aria-label="板文件" hidden></select><select id="document-choice" aria-label="板文档" hidden></select></div></div>
+    <div class="scope">
+      <canvas id="map" aria-label="板图，可滚动缩放和拖动" tabindex="0"></canvas>
+      <div id="welcome"><div class="draft-icon" aria-hidden="true">⌗</div><div class="eyebrow">从工程开始</div><h2>查看板卡，定位问题</h2><p>打开本地工程，或读取嘉立创当前画布。检查与预演都不会改动源文件。</p><div class="line"><button id="welcome-open" class="solid">选择板卡工程</button><button id="demo">试用演示板</button></div></div>
+      <div class="zoom" aria-label="画板操作"><button id="minus" aria-label="缩小">−</button><button id="fit">适合画面</button><button id="plus" aria-label="放大">＋</button><button id="layers">图层</button></div>
+      <div class="compare" id="compare" hidden><label for="split">变更前</label><input id="split" type="range" min="0" max="100" value="50" aria-label="比较分界"><span>变更后</span><button id="end-compare">退出对照</button></div>
+    </div>
+    <div class="board-foot"><label for="path">工程路径</label><input id="path" autocomplete="off" placeholder="输入 .eprj3、.epcb2、.epro2 或工程目录"><button id="load-path">载入</button></div>
+  </section>
+  <aside class="console" aria-label="工程控制台">
+    <header><h2>板卡复核</h2></header>
+    <nav class="tabs" aria-label="控制台栏目"><button data-tab="checks" aria-pressed="true">检查</button><button data-tab="changes" aria-pressed="false">调整</button><button data-tab="exports" aria-pressed="false">归档</button><button data-tab="helper" aria-pressed="false">建议</button></nav>
+    <div id="status" class="status" role="status" aria-live="polite">载入工程后，可运行检查。</div>
+    <section class="panel" id="checks">
+      <div class="panel-title"><h3>检查清单</h3><button id="audit" class="solid">运行检查</button></div>
+      <details><summary>检查阈值</summary><div class="thresholds"><label>去耦间距（毫米）<input id="decouple" type="number" value="5" min="0.01" step="0.1"></label><label>差分长差（毫米）<input id="pair" type="number" value="2" min="0.01" step="0.01"></label><label>转角上限（度）<input id="angle" type="number" value="91" min="2" max="179"></label></div></details>
+      <div id="filters" class="filters" aria-label="筛选检查结果"></div><div id="notices" class="notes"></div><div id="findings" class="findings"></div>
+      <details id="pair-list" hidden><summary>差分测量明细</summary><div id="measurements"></div></details>
+    </section>
+    <section class="panel" id="changes" hidden>
+      <div class="panel-title"><h3>变更预演</h3></div><p>先检查对照图，再确认写回。锁定与危险位置会跳过。</p>
+      <div class="actions"><button data-edit="silk"><b>整理字符</b><small>调整丝印位置与朝向</small></button><button data-edit="labels"><b>补齐脚位标注</b><small>为接口添加功能文字</small></button><button data-edit="chamfer"><b>修整走线转角</b><small>把适合的直角改为倒角</small></button><button data-edit="vias"><b>补设回流过孔</b><small>寻找地端附近的安全孔位</small></button></div>
+      <div id="preview-info" class="notes"></div><button id="apply" class="solid" disabled>确认写回工程</button>
+    </section>
+    <section class="panel" id="exports" hidden>
+      <div class="panel-title"><h3>报告与版本</h3></div>
+      <div class="line"><button id="validate">官方格式复核</button><button id="doctor">检测编辑器</button></div>
+      <label class="field">报告完整路径（支持 HTML 或 SVG）<input id="report-path" placeholder="留空打开另存为对话框"></label><label class="check"><input type="checkbox" id="report-compare">含前后对照（仅 HTML）</label><button class="solid" id="export">保存诊断报告</button>
+      <hr><label class="field">写回前快照<select id="snapshots"><option value="">暂无快照</option></select></label><div class="line"><button id="snapshot">查看旧版</button><button id="restore">恢复选定版本</button></div>
+    </section>
+    <section class="panel" id="helper" hidden>
+      <div class="panel-title"><h3>复核建议</h3></div>
+      <label class="field">关注的问题<textarea id="prompt" rows="3" placeholder="例如：帮我复核去耦和回流路径"></textarea></label>
+      <details><summary>使用外部模型（可选）</summary><label class="field">服务预设<select id="profiles"><option value="">规则引擎</option></select></label><label class="field">接口地址<input id="endpoint" placeholder="服务接口基础地址"></label><label class="field">模型标识<input id="model" autocomplete="off"></label><label class="field">密钥（本次会话）<input id="key" type="password" autocomplete="off"></label><label class="check"><input id="consent" type="checkbox">允许发送问题和检查摘要（可能含器件和网络名）</label></details>
+      <button id="ask" class="solid">整理复核建议</button><output id="advice" class="notes"></output>
+    </section>
+  </aside>
+</main>
+<footer class="footer"><span><b>Layout 助手</b> · 胡太志</span><span>本机工作区 · 几何结果须经嘉立创电气规则复核</span><span id="count">尚无检查结果</span></footer>
+<dialog id="layer-dialog"><header><h2>图层可见性</h2><button data-close="layer-dialog">关闭</button></header><div id="layer-list"></div></dialog>
+<dialog id="canvas-dialog"><header><h2>读取编辑器画布</h2><button data-close="canvas-dialog">关闭</button></header><p>试验功能：在嘉立创打开项目并切换到 PCB 标签页，再选择对应会话。默认仅供读取和预演。</p><select id="sessions" aria-label="编辑器会话"></select><div class="line"><button id="refresh-sessions">刷新会话</button><button class="solid" id="read-canvas">读取板图</button></div></dialog>
+</body>
+</html>
