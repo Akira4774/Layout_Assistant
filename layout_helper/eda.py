@@ -33,6 +33,13 @@ def call(*args: str, timeout=40, script: str | None=None, accept_failure=False):
 
 _LEGACY_FIELDS = {("CANVAS", "layerBrightness"), ("COMPONENT", "footprintPrimitives"),
                   ("PREFERENCE", "preferenceConfig")}
+# Only the document/record combinations observed in the older pcb1 export.
+_LEGACY_DOCUMENT_FIELDS = {
+    ("FOOTPRINT", "CANVAS", "snapXSize"),
+    ("FOOTPRINT", "CANVAS", "snapYSize"),
+    ("PCB", "META", "source"),
+    ("PCB", "PRIMITIVE", "display"),
+}
 
 
 def _validate_cli(path: Path, *, lenient=False):
@@ -48,7 +55,10 @@ def _validate_cli(path: Path, *, lenient=False):
 
 
 def _legacy(problem):
-    return problem.get("code") == "SCHEMA_REQUIRED" and (problem.get("type"), problem.get("field")) in _LEGACY_FIELDS
+    if problem.get("code") != "SCHEMA_REQUIRED":
+        return False
+    field = (problem.get("type"), problem.get("field"))
+    return field in _LEGACY_FIELDS or (problem.get("docType"), *field) in _LEGACY_DOCUMENT_FIELDS
 
 
 def _fingerprints(value, path, severity=None):
@@ -61,34 +71,44 @@ def _fingerprints(value, path, severity=None):
         raw = lines[line-1] if isinstance(line, int) and 1 <= line <= len(lines) else None
         if _legacy(issue) and raw is None:
             raise ValueError("无法将旧版格式缺项对应到源记录")
-        key = tuple(issue.get(k) for k in ("severity", "code", "docUuid", "type", "id", "field", "message"))
+        key = tuple(issue.get(k) for k in ("severity", "code", "docType", "docUuid", "type", "id", "field", "message"))
         result[key + (raw,)] += 1
     return result
 
 
-def validate(path: Path, baseline: Path | None = None):
-    value = _validate_cli(path)
-    if value.get("ok") is True:
-        if baseline is None:
-            return {**value, "mode": "strict"}
-        original = _validate_cli(baseline)
-        if not (_fingerprints(value, path, "warning") - _fingerprints(original, baseline, "warning")):
-            return {**value, "mode": "strict"}
-        raise ValueError("本次变更新增了官方格式警告")
+def _check_errors(value, *, allow_legacy):
     errors = [p for p in value["problems"] if p.get("severity") == "error"]
-    if baseline is not None and errors and all(_legacy(p) for p in errors):
-        original = _validate_cli(baseline)
-        before = _fingerprints(original, baseline, "error")
-        if not (_fingerprints(value, path, "error") - before):
-            original_compat = _validate_cli(baseline, lenient=True)
-            draft_compat = _validate_cli(path, lenient=True)
-            if (original_compat.get("ok") is True and draft_compat.get("ok") is True
-                    and not (_fingerprints(draft_compat, path, "warning")
-                             - _fingerprints(original_compat, baseline, "warning"))):
-                return {**draft_compat, "mode": "legacy", "strictErrors": len(errors)}
+    if not errors and value.get("ok") is True:
+        return []
+    if allow_legacy and errors and all(_legacy(p) for p in errors):
+        return errors
     errors.sort(key=_legacy)
     detail = json.dumps((errors or value["problems"])[:3], ensure_ascii=False)[:900]
     raise ValueError("官方格式校验未通过：" + detail)
+
+
+def validate(path: Path, baseline: Path | None = None):
+    value = _validate_cli(path)
+    errors = _check_errors(value, allow_legacy=baseline is not None)
+    if baseline is None:
+        return {**value, "mode": "strict"}
+
+    original = _validate_cli(baseline)
+    _check_errors(original, allow_legacy=True)
+    if _fingerprints(value, path, "warning") - _fingerprints(original, baseline, "warning"):
+        raise ValueError("本次变更新增了官方格式警告")
+    if not errors:
+        return {**value, "mode": "strict"}
+    if _fingerprints(value, path, "error") - _fingerprints(original, baseline, "error"):
+        raise ValueError("草稿新增了旧版格式缺项，或改动了含缺项的源记录")
+
+    original_compat = _validate_cli(baseline, lenient=True)
+    draft_compat = _validate_cli(path, lenient=True)
+    _check_errors(original_compat, allow_legacy=False)
+    _check_errors(draft_compat, allow_legacy=False)
+    if _fingerprints(draft_compat, path, "warning") - _fingerprints(original_compat, baseline, "warning"):
+        raise ValueError("本次变更新增了官方兼容模式警告")
+    return {**draft_compat, "mode": "legacy", "strictErrors": len(errors)}
 
 
 def run_in(session: str, code: str, timeout=30):

@@ -11,7 +11,7 @@ from .board import Board
 from .changes import backup, commit, digest, plan
 from . import eda, report
 from .review import inspect
-from .source import decode, project_files, schematics
+from .source import decode_bytes, project_files, schematics
 
 
 @dataclass
@@ -22,8 +22,8 @@ class Document:
     schematic: list
 
     @classmethod
-    def read(cls, raw: bytes, schematic: list, index: int):
-        sections=decode(raw.decode("utf-8-sig"))
+    def read(cls, raw: bytes, schematic: list, index: int, path: Path | None = None):
+        sections=decode_bytes(raw, path)
         boards=[next((r.data.get("title") for r in s.rows if r.kind=="META"),None) or f"板卡 {i+1}"
                 for i,s in enumerate(s for s in sections if s.family=="PCB")]
         if index < 0 or index >= len(boards):
@@ -60,7 +60,7 @@ class Workspace:
         if file_index<0 or file_index>=len(files):
             raise ValueError("板文件序号无效")
         item=files[file_index]
-        doc=Document.read(item.read_bytes(),schematics(item),doc_index)
+        doc=Document.read(item.read_bytes(),schematics(item),doc_index,item)
         self.path=item; self.files=files; self.index=doc_index; self.doc=doc
         self.canvas=self.pending=self.previous=self.cached=None
         self.read_only=False
@@ -109,8 +109,9 @@ class Workspace:
     def preview(self, action: str):
         doc=self.require()
         changes=plan(doc.board,action)
-        text=changes.result(); meta=changes.manifest()
+        meta=changes.manifest()
         if changes.replacements or changes.additions:
+            text=changes.result(original=doc.raw)
             result=Document.read(text.encode(),doc.schematic,self.index)
             self.pending=(digest(doc.raw),text,result)
             return dict(**meta,after=result.board.view())
@@ -146,7 +147,7 @@ class Workspace:
         if not self.path or name not in self.snapshots():
             raise ValueError("找不到所选快照")
         item=self.path.parent/".layout-helper"/self.path.name/name
-        previous=Document.read(item.read_bytes(),doc.schematic,self.index)
+        previous=Document.read(item.read_bytes(),doc.schematic,self.index,item)
         if restore:
             backup_path=commit(self.path,digest(doc.raw),previous.raw,eda.validate)
             self.doc=Document.read(self.path.read_bytes(),doc.schematic,self.index); self.previous=doc; self.cached=self.pending=None

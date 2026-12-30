@@ -43,10 +43,10 @@ class Changes:
         self.ticket+=1
         self.additions.append(Row(dict(type=kind,id=secrets.token_hex(8),ticket=self.ticket),data))
 
-    def result(self):
+    def result(self, *, original: bytes = b""):
         target=self.board.section
         sections=[Section(s.head,[self.replacements.get(r.key,r) for r in s.rows]+self.additions) if s is target else s for s in self.board.sections]
-        return encode(sections)
+        return encode(sections, original=original)
 
     def manifest(self):
         return dict(action=self.action,title=ACTIONS[self.action],updated=len(self.replacements),created=len(self.additions),notes=self.notes,locations=self.locations,targets=self.targets)

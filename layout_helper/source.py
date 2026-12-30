@@ -1,6 +1,7 @@
 """JLCEDA record streams, folder projects and archive intake."""
 from __future__ import annotations
 
+from codecs import BOM_UTF8
 from dataclasses import dataclass
 import json
 import os
@@ -63,16 +64,29 @@ class Section:
 def decode(text: str) -> list[Section]:
     sections: list[Section] = []
     decoder = json.JSONDecoder()
-    for number, line in enumerate(text.lstrip("\ufeff").split("\n"), 1):
-        line = line.removesuffix("\r")
+    lines = text.lstrip("\ufeff").rstrip(" \t\r\n").split("\n")
+    for number, line in enumerate(lines, 1):
+        line = line.rstrip("\r")  # Also tolerate CRCRLF from Windows text-mode copies.
         if not line.strip():
             continue
         try:
             header, boundary = decoder.raw_decode(line)
             tail = line[boundary:]
-            if not isinstance(header, dict) or not isinstance(header.get("type"), str) or not tail.startswith("||") or not tail.endswith("|"):
+            if not isinstance(header, dict) or not isinstance(header.get("type"), str) or not tail.startswith("||"):
                 raise ValueError()
-            data = json.loads(tail[2:-1]) if tail[2:-1] else None
+            if tail == "|||":
+                data = None  # Explicit deletion, not a truncated payload.
+            elif tail.endswith("|"):
+                data = json.loads(tail[2:-1])
+            else:
+                # Some exports omit only the final separator. Normalize it in
+                # the draft so the record stays valid when edits append rows.
+                if number != len(lines):
+                    raise ValueError()
+                data = json.loads(tail[2:])
+                if not isinstance(data, dict):
+                    raise ValueError()
+                line += "|"
             row = Row(header, data if isinstance(data, dict) else {}, line)
             if row.kind == "DOCHEAD":
                 sections.append(Section(row, []))
@@ -85,8 +99,28 @@ def decode(text: str) -> list[Section]:
     return sections
 
 
-def encode(sections: list[Section]) -> str:
-    return "".join(r.encode() + "\n" for sec in sections for r in [sec.head, *sec.rows])
+def decode_bytes(raw: bytes, path: Path | None = None) -> list[Section]:
+    try:
+        return decode(raw.decode("utf-8-sig"))
+    except ValueError as exc:
+        if path is None:
+            raise
+        raise ValueError(f"{path}：{exc}") from exc
+
+
+def encode(sections: list[Section], *, original: bytes = b"") -> str:
+    first_lf = original.find(b"\n")
+    newline = "\r\n" if first_lf > 0 and original[first_lf - 1:first_lf] == b"\r" else "\n"
+    prefix = "\ufeff" if original.startswith(BOM_UTF8) else ""
+    records = (row.encode() for section in sections for row in (section.head, *section.rows))
+    text = newline.join(records)
+    if not text:
+        return ""
+    # CLI 4.1.126 accepts a bare final object or a separator followed by
+    # a newline, but treats a lone trailing separator as part of the JSON.
+    if original.endswith(b"}") and text.endswith("}|"):
+        return prefix + text[:-1]
+    return prefix + text + newline
 
 
 def project_files(path: Path) -> list[Path]:
@@ -107,7 +141,7 @@ def schematics(board: Path) -> list[Section]:
     for parent in (board.parent, board.parent.parent):
         sch = parent / "sch"
         if sch.is_dir():
-            return [s for f in sorted(sch.rglob("*.esch2")) for s in decode(f.read_text(encoding="utf-8-sig"))]
+            return [s for f in sorted(sch.rglob("*.esch2")) for s in decode_bytes(f.read_bytes(), f)]
     return []
 
 

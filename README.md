@@ -26,7 +26,13 @@ python -m layout_helper web
 
 检查预演时的源字节是否仍然一致 → 对临时板文件执行官方 `format validate` → 再确认源字节未变 → 保存原件快照并替换板文件。
 
-严格校验优先。只有 `layerBrightness`、`footprintPrimitives`、`preferenceConfig` 三类指定旧格式缺项可走兼容路径，且必须在同一源记录中原本就存在、原稿和草稿都通过官方宽松模式、草稿未新增警告。原稿若有悬空引用等错误，不会放行。**格式校验不等于 DRC**：修改后应在嘉立创重新铺铜，并运行电气规则检查，再决定是否出板。
+单独运行 `validate` 或工作台的格式复核始终使用严格校验。写回和快照恢复时仅对下列已知的旧格式必填字段缺失允许兼容校验：
+
+- `CANVAS.layerBrightness`、`COMPONENT.footprintPrimitives`、`PREFERENCE.preferenceConfig`；
+- 封装文档中的 `CANVAS.snapXSize`、`CANVAS.snapYSize`；
+- PCB 文档中的 `META.source`、`PRIMITIVE.display`。
+
+草稿中的缺项必须在原稿的相同记录中已存在，不能修改带有该缺项的记录再沿用兼容结果。两份文件都要通过官方宽松校验，且草稿不能新增警告。原稿若有悬空引用等其他错误，不会放行。**格式校验不等于 DRC**：修改后应在嘉立创重新铺铜，并运行电气规则检查，再决定是否出板。
 
 ### 现有能力与边界
 
@@ -38,6 +44,19 @@ python -m layout_helper web
 | 建议 | 默认离线；可配置兼容 `chat/completions` 的外部模型，或运行连通性测试 | 联网功能不会修改工程；不宣称厂商兼容率或模型诊断准确率 |
 
 **尚未验收的集成**：编辑器实时画布读写是试验入口，默认仅尝试读取和预演；本机无头会话没有激活 PCB，未完成画布端到端验证。旧版非目录式 `.epro2` 的官方导入后备未用真实归档验收。未提供嘉立创 `.eext` 扩展、独立 Windows EXE，或本项目的 MCP 服务。
+
+### 仓库样板 `examples/pcb1`
+
+可直接打开工程目录、`.eprj3` 或 `pcb/标准版.epcb2`。以下命令只检查、预演或导出报告，不写回板文件：
+
+```powershell
+python -m layout_helper audit .\examples\pcb1
+python -m layout_helper edit .\examples\pcb1 labels
+python -m layout_helper report .\examples\pcb1 .\pcb1.html
+```
+
+- `.epcb2` 和 `.esch2` 的最后一条记录如果是完整 JSON 对象，可省略末尾 `|`。生成草稿时沿用原文件的 UTF-8 BOM 和换行风格。若原文件直接以 `}` 结束，追加记录时在原末行补齐分隔符，新末行仍以 `}` 结束；其他情况使用 `|` 加换行，以兼容官方 CLI。中间记录丢失分隔符或 JSON 截断仍会报错，并标明文件和行号。
+- 这块板有 13 个器件，脚位标注预演可为 P1 新增 8 个标注。官方 CLI `4.1.126` 严格校验报告 29 处已知旧格式缺项；在临时副本上已验证兼容写回、重新打开和逐字节恢复。不要在仓库样板原件上执行 `--apply`。
 
 ### 样板对照复测
 
