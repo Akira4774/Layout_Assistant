@@ -177,6 +177,16 @@ function selectFinding(i,move=true){state.focus=i;if(move){state.center=state.re
 function renderResults(){
   const r=state.result, filters=by("filters"), list=by("findings"), ms=by("measurements");
   filters.replaceChildren();list.replaceChildren();ms.replaceChildren();by("pair-list").hidden=!r?.pairs.length;by("notices").textContent=r?r.notices.join("\n"):"";
+  const components=by("components");components.replaceChildren();
+  for(const c of r?.components ?? []){
+    if(c.role==="其他")continue;
+    const ref=c.schematic_ref && c.schematic_ref!==c.ref ? `${c.ref}（原理图 ${c.schematic_ref}）` : c.ref;
+    const pins=c.power_inputs.map(p=>`${p.pin||"?"} ${p.inferred?"按网名推断":p.name} → ${p.net}${p.pads.length>1?`（${p.pads.length} 个焊盘）`:""}`);
+    const item=document.createElement("p");
+    const title=[ref,c.role,c.regulator,c.name].filter(Boolean).join(" · ");
+    item.textContent=[title,...pins].join("\n");components.append(item);
+  }
+  by("component-list").hidden=!components.children.length;
   by("count").textContent=r?`共 ${r.findings.length} 条复核项`:"尚无检查结果";
   if(!r)return;
   for(const [key,name] of Object.entries({all:"全部",...labels})){

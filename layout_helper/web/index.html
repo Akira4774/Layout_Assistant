@@ -30,7 +30,9 @@
     <section class="panel" id="checks">
       <div class="panel-title"><h3>检查清单</h3><button id="audit" class="solid">运行检查</button></div>
       <details><summary>检查阈值</summary><div class="thresholds"><label>去耦间距（毫米）<input id="decouple" type="number" value="5" min="0.01" step="0.1"></label><label>差分长差（毫米）<input id="pair" type="number" value="2" min="0.01" step="0.01"></label><label>转角上限（度）<input id="angle" type="number" value="91" min="2" max="179"></label></div></details>
-      <div id="filters" class="filters" aria-label="筛选检查结果"></div><div id="notices" class="notes"></div><div id="findings" class="findings"></div>
+      <div id="filters" class="filters" aria-label="筛选检查结果"></div><div id="notices" class="notes"></div>
+      <details id="component-list" hidden><summary>器件识别与供电脚</summary><div id="components" class="notes"></div></details>
+      <div id="findings" class="findings"></div>
       <details id="pair-list" hidden><summary>差分测量明细</summary><div id="measurements"></div></details>
     </section>
     <section class="panel" id="changes" hidden>

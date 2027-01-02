@@ -79,6 +79,10 @@ class Part:
     layer: int
     pads: list[Shape]
     pins: dict[str,str]
+    title: str = ""
+    footprint: str = ""
+    description: str = ""
+    schematic_ref: str = ""
 
 
 class Board:
@@ -88,7 +92,8 @@ class Board:
         self.title = next((r.data.get("title") for r in self.section.rows if r.kind == "META"), None) or "未命名板卡"
         self.rows = {r.key:r for r in self.section.rows if r.key and r.data}
         self.parts: dict[str, Part] = {}
-        self.blocks = schematic_blocks(schematic)
+        self.blocks: dict[str, str] = {}
+        self.ambiguous_refs = []
         self.shapes: list[Shape] = []
         self.unreadable = 0
         library = {s.uuid:s for s in [*schematic,*sections] if s.uuid}
@@ -102,24 +107,38 @@ class Board:
                          if r.kind == "POUR" and not r.data and r.raw.endswith("|||")
                          and r.key not in self.rows}
         attrs = self.section.attributes()
-        sch_attrs = {}
-        for sec in schematic:
-            if sec.family == "SCH_PAGE":
-                sch_attrs.update({a["Designator"]:a for a in sec.attributes().values() if a.get("Designator")})
+        by_uid, by_ref = schematic_index(schematic)
         for r in self.rows.values():
             if r.kind != "COMPONENT" or (p := xy(r.data)) is None:
                 continue
             a = {**(r.data.get("attrs") or {}), **attrs.get(r.key,{})}
             ref = a.get("Designator") or r.key
-            device = library.get(a.get("Device") or sch_attrs.get(ref,{}).get("Device"))
+            uid = a.get("Unique ID")
+            matches = by_uid.get(uid, []) if uid else []
+            if not matches:
+                matches = by_ref.get(ref, [])
+                if uid and matches and any(source.get("Unique ID") for source, _ in matches):
+                    # A reused designator cannot override conflicting explicit identities.
+                    self.ambiguous_refs.append(ref)
+                    matches = []
+            if len(matches) > 1:
+                self.ambiguous_refs.append(ref)
+            sch, block = matches[0] if len(matches) == 1 else ({}, "")
+            if block:
+                self.blocks[ref] = block
+            device = library.get(a.get("Device") or sch.get("Device"))
             meta = next((q.data for q in device.rows if q.kind == "META"),{}) if device else {}
             info = meta.get("attributes") or {}
             footprint = library.get(a.get("Footprint") or info.get("Footprint"))
-            symbol = library.get(sch_attrs.get(ref,{}).get("Symbol") or info.get("Symbol") or a.get("Symbol"))
+            foot_title = next((q.data.get("title") for q in footprint.rows if q.kind == "META"), "") if footprint else ""
+            symbol = library.get(sch.get("Symbol") or info.get("Symbol") or a.get("Symbol"))
             pins = {v["Pin Number"]:v["Pin Name"] for v in symbol.attributes().values()
                     if v.get("Pin Name") and v.get("Pin Number")} if symbol else {}
             layer = r.data.get("layerId",1)
-            part = Part(r.key,ref,info.get("Manufacturer Part") or meta.get("title") or a.get("Name") or ref,p,layer,[],pins)
+            title = meta.get("title") or a.get("Name") or ""
+            part = Part(r.key, ref, a.get("Manufacturer Part") or info.get("Manufacturer Part") or title or ref, p, layer, [], pins,
+                        title, foot_title or "", info.get("Description") or a.get("Description") or "",
+                        sch.get("Designator", ""))
             self.parts[r.key] = part
             if footprint:
                 for q in footprint.rows:
@@ -161,6 +180,16 @@ class Board:
         for s in self.shapes:
             self.grid.add(s.box,s)
 
+    def copper_stack(self) -> list[int]:
+        # Empty enabled inner layers still separate other layers physically.
+        layers = {s.layer for s in self.shapes if s.layer in COPPER}
+        layers.update(p.layer for p in self.parts.values() if p.layer in COPPER)
+        for row in self.rows.values():
+            if row.kind == "LAYER" and row.data.get("use") and len(keys := row.keys()) > 1:
+                if keys[1] in COPPER:
+                    layers.add(keys[1])
+        return sorted(layers, key=lambda n: (n == 2, n))
+
     def on_board(self, p: Point) -> bool:
         return sum(inside(p,r) for r in self.outlines)%2 == 1 if self.outlines else self.bounds.contains(p)
 
@@ -170,8 +199,9 @@ class Board:
 
 
 
-def schematic_blocks(schematic: list[Section]) -> dict[str, str]:
-    assignments = {}
+def schematic_index(schematic):
+    # Keep symbols and frame titles together, even when the PCB was renamed.
+    by_uid, by_ref = defaultdict(list), defaultdict(list)
     for page in schematic:
         if page.family != "SCH_PAGE":
             continue
@@ -193,13 +223,20 @@ def schematic_blocks(schematic: list[Section]) -> dict[str, str]:
                 zones.append((box, min(nearby)[1]))
         attrs = page.attributes()
         for row in page.rows:
-            ref = attrs.get(row.key,{}).get("Designator")
+            if row.kind != "COMPONENT":
+                continue
+            attributes = {**(row.data.get("attrs") or {}), **attrs.get(row.key, {})}
             p = xy(row.data)
-            if row.kind == "COMPONENT" and ref and p:
-                valid = [(box,title) for box,title in zones if box.contains(p)]
-                if valid:
-                    _, assignments[ref] = min(valid, key=lambda item: (item[0].right-item[0].left)*(item[0].top-item[0].bottom))
-    return assignments
+            valid = [(box,title) for box,title in zones if p and box.contains(p)]
+            title = ""
+            if valid:
+                _, title = min(valid, key=lambda item: (item[0].right-item[0].left)*(item[0].top-item[0].bottom))
+            if uid := attributes.get("Unique ID"):
+                by_uid[uid].append((attributes, title))
+            if ref := attributes.get("Designator"):
+                by_ref[ref].append((attributes, title))
+    return by_uid, by_ref
+
 
 def swap(layer: int, side: int) -> int:
     return {1:2,2:1,3:4,4:3,48:49,49:48}.get(layer,layer) if side==2 else layer

@@ -36,6 +36,27 @@ def svg(board: Board, findings: dict) -> str:
     return "\n".join([*out,"</svg>"])
 
 
+def component_table(issues: dict) -> str:
+    rows = []
+    for part in issues.get("components", []):
+        if part["role"] == "其他":
+            continue
+        inputs = []
+        for pin in part["power_inputs"]:
+            count = len(pin["pads"])
+            pads = f"（{count} 个焊盘）" if count > 1 else ""
+            name = "按网名推断" if pin["inferred"] else pin["name"]
+            inputs.append(f"{pin['pin'] or '?'} {name} → {pin['net']}{pads}")
+        role = " · ".join(filter(None, (part["role"],part["regulator"])))
+        cells = (part["ref"], part["schematic_ref"], role, part["name"], "；".join(inputs))
+        rows.append("<tr>" + "".join(f"<td>{escape(text)}</td>" for text in cells) + "</tr>")
+    if not rows:
+        return ""
+    return ("<h2>器件识别与供电脚</h2><table><thead><tr><th>PCB 位号</th><th>原理图位号</th>"
+            "<th>推断类型</th><th>器件</th><th>供电脚与网络</th></tr></thead><tbody>"
+            + "".join(rows) + "</tbody></table>")
+
+
 def export(board: Board, issues: dict, target: Path, earlier: tuple[Board,dict] | None=None) -> Path:
     svg_text=svg(board,issues)
     if target.suffix.lower()==".svg":
@@ -51,6 +72,7 @@ def export(board: Board, issues: dict, target: Path, earlier: tuple[Board,dict] 
 <style>body{{font:16px system-ui;margin:32px auto;max-width:1200px;padding:0 20px;color:#163737;background:#f8f7f2}}svg{{width:100%;max-height:65vh}}table{{border-collapse:collapse;width:100%}}td,th{{padding:10px;text-align:left;border-bottom:1px solid #bccac9}}.maps{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}}</style>
 <h1>{escape(board.title)} · 板卡诊断</h1><p>Layout 助手 · 胡太志 | 单位：毫米。此报告不是制造校验结论。</p><ul>{counts}{notices}</ul>
 <div class="maps">{previous}<section><h2>{'变更后' if earlier else '板图'}</h2>{svg_text}</section></div>
-<h2>复核清单</h2><table><thead><tr><th>编号</th><th>检查项</th><th>结论</th><th>证据</th></tr></thead><tbody>{detail}</tbody></table></html>'''
+<h2>复核清单</h2><table><thead><tr><th>编号</th><th>检查项</th><th>结论</th><th>证据</th></tr></thead><tbody>{detail}</tbody></table>
+{component_table(issues)}</html>'''
     target.write_text(text,encoding="utf-8",newline="\n")
     return target

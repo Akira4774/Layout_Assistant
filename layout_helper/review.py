@@ -8,21 +8,12 @@ from itertools import combinations
 from math import acos, degrees, inf
 import re
 
-from .board import COPPER, Board, Shape, centroid, length
-from .geometry import Box, Point, between, distance, edges, inside, point_segment, projection, separation
+from .board import Board, Shape, centroid, length
+from .power import (component_role, component_summary, is_capacitor, is_ground, is_power, pin_name,
+                    regulator, supply_groups, supply_nets)
+from .geometry import Box, Point, between, cross, distance, edges, inside, point_segment, projection, separation
 
 LABELS = {"silk":"丝印检查", "corner":"拐角检查", "decouple":"去耦检查", "pair":"差分检查", "ground":"回流检查"}
-GROUND = re.compile(r"(?:GND|GROUND|VSS|AGND|DGND|PGND|SGND|CGND|EGND|GNDA|GNDD|GNDP)(?:[_0-9].*)?$",re.I)
-POWER = re.compile(r"(?:\+?[0-9]+(?:[VP.]\w*)?[VA]?|V(?:CC|DD|IN|OUT|BAT|BUS|CORE|REF|DDA|CCD|SW)[\w+.\-]*|(?:AVDD|DVDD|PVDD|VBAT|VBUS)[\w+.\-]*|\+\w+)$",re.I)
-SUPPLY_PIN = re.compile(r"^(?:VDD|VCC|AVDD|DVDD|PVDD|VIN|VBAT|VBUS|VIO|VCORE|VCCA|VCCD)(?:[_0-9].*)?$", re.I)
-
-
-def is_ground(net: str) -> bool:
-    return bool(net and (GROUND.search(net) or re.search(r"(?:^|_)GND(?:_|$)",net,re.I)))
-
-
-def is_power(net: str) -> bool:
-    return not is_ground(net) and bool(POWER.fullmatch(net or ""))
 
 
 @dataclass
@@ -198,24 +189,13 @@ class Network:
 
 
 def capacitors(board: Board):
+    rails = supply_nets(board)
     for part in board.parts.values():
-        if re.fullmatch(r"C\d+[A-Z]?",part.ref,re.I):
-            signal=[p for p in part.pads if is_power(p.net)]
+        if is_capacitor(part):
+            signal=[p for p in part.pads if p.net in rails or is_power(p.net)]
             ground=[p for p in part.pads if is_ground(p.net)]
             if signal and ground:
                 yield part,signal,ground
-
-
-
-def regulator(part):
-    names=[part.pins.get(p.pin, "").upper().split("/")[0] for p in part.pads]
-    if not re.fullmatch(r"(?:U|IC)\d+[A-Z]?", part.ref, re.I) or not any(n in ("VIN", "IN", "VBUS") for n in names):
-        return None
-    if any(n in ("SW","LX","PHASE") for n in names):
-        return "开关电源"
-    if any(n in ("VOUT","OUT") and is_power(p.net) for n,p in zip(names,part.pads)) and any(is_ground(p.net) for p in part.pads):
-        return "线性稳压器"
-    return None
 
 
 GROUND_VIA_MM = 3.0
@@ -235,15 +215,16 @@ def ground_via_targets(board: Board):
                 if not pad.through and any(s.kind == "覆铜" and s.net == pad.net and s.layer != pad.layer for s in board.shapes):
                     yield kind,part,pad
 
+
 def power_sources(board):
     sources=defaultdict(list)
     for part in board.parts.values():
         supply = regulator(part)
-        connector = re.match(r"(?:USB|CN|J|P|CON|HDR)\d",part.ref,re.I)
+        connector = component_role(part) == "连接器"
         for pad in part.pads:
             if not is_power(pad.net):
                 continue
-            name=part.pins.get(pad.pin,"").upper()
+            name=pin_name(part,pad)
             if (supply and name in ("OUT","VOUT")) or (connector and pad.net.upper() in ("VBUS","VIN","VBAT")):
                 sources[pad.net].append(pad)
     return sources
@@ -288,36 +269,24 @@ def inspect_decoupling(board: Board, threshold: float) -> list[Finding]:
         paths=[graph.paths(pad.id) for pad in sources]
         routed[net]={pad.id:power_route(graph,paths,pad.id) for _,pad in caps[net]}
     for part in board.parts.values():
-        if not re.match(r"(?:U|IC)\d",part.ref,re.I):
+        if component_role(part) != "芯片":
             continue
-        supply=regulator(part)
-        for pad in part.pads:
-            if not (is_power(pad.net) or (pad.net and SUPPLY_PIN.match(part.pins.get(pad.pin,"")))):
-                continue
-            name=part.pins.get(pad.pin, "").strip().upper()
-            # A backup-domain pin tied to a main rail is not a main supply load.
-            if name == "VBAT" and any(other.net==pad.net and
-                    re.match(r"^(?:VDD|VCC|VDDA)(?:$|[/_0-9])",part.pins.get(other.pin,"").upper())
-                    for other in part.pads if other is not pad):
-                continue
-            if supply and (name in ("OUT","VOUT") or (supply=="线性稳压器" and name=="EN")):
-                continue
-            p=centroid(pad)
-            matches=caps.get(pad.net, [])
+        for pads in supply_groups(part):
+            pad = pads[0]
+            refs = [p.id for p in pads]
+            matches = caps.get(pad.net, [])
             if not matches:
-                if is_power(pad.net):
-                    findings.append(Finding("decouple","未找到同网去耦候选",f"{part.ref} 引脚 {pad.pin} · {pad.net}",p,refs=[pad.id]))
+                findings.append(Finding("decouple","未找到同网去耦候选",f"{part.ref} 引脚 {pad.pin} · {pad.net}",centroid(pad),refs=refs))
                 continue
-            def space(item):
-                return distance(p,centroid(item[1]))
-            cap,cp=min(matches,key=space)
-            d=space((cap,cp)); desc=f"{part.ref}.{pad.pin} → {cap.ref} · {pad.net}"
+            choices = ((distance(centroid(p),centroid(cp)),p,cap,cp) for p in pads for cap,cp in matches)
+            d,pad,cap,cp = min(choices,key=lambda item:item[0])
+            desc=f"{part.ref}.{pad.pin} → {cap.ref} · {pad.net}"
             if d>threshold:
-                findings.append(Finding("decouple","去耦电容距离偏大",f"{desc} · 直线 {d*.0254:.2f} 毫米",p,refs=[pad.id,cp.id]))
+                findings.append(Finding("decouple","去耦电容距离偏大",f"{desc} · 直线 {d*.0254:.2f} 毫米",centroid(pad),refs=[*refs,cp.id]))
             routes=routed.get(pad.net,{})
-            if cp.id in routes and pad_on_route(pad,routes[cp.id]):
-                findings.append(Finding("decouple","供电先经过芯片引脚再到去耦电容",desc,p,refs=[pad.id,cp.id]))
-                closest.setdefault((part.ref,pad.net),[]).append((d,pad,cap,cp))
+            if cp.id in routes and (hit := next((p for p in pads if pad_on_route(p,routes[cp.id])),None)):
+                findings.append(Finding("decouple","供电先经过芯片引脚再到去耦电容",desc,centroid(hit),refs=[*refs,cp.id]))
+                closest.setdefault((part.id,pad.net),[]).append((d,hit,cap,cp))
     for found in closest.values():
         _,pin,cap,first=min(found,key=lambda item:item[0]); routes=routed[first.net]
         downstream=[(candidate,target) for candidate,target in caps[first.net]
@@ -483,28 +452,74 @@ def ground_planes(board: Board):
     return layers
 
 
-def module_return_paths(board: Board, ground_at, reference_layers):
-    cap_parts = [part for part in board.parts.values() if re.fullmatch(r"C\d+[A-Z]?",part.ref,re.I)]
+def covered_intervals(a, b, rings):
+    """Clip the trace centreline to a poured polygon, with even-odd cutouts."""
+    bounds = Box.enclosing((a,b))
+    crossings = []
+    for box, ring in rings:
+        if not bounds.intersects(box):
+            continue
+        # Half-open crossings count a shared vertex once and a tangent twice or zero.
+        c = ring[-1]
+        before = cross(a,b,c)
+        for d in ring:
+            after = cross(a,b,d)
+            if (before > 0) != (after > 0):
+                crossings.append(cross(c,d,a) / (after-before))
+            c, before = d, after
+    crossings.sort()
+    for lo,hi in zip(crossings[::2], crossings[1::2]):
+        lo,hi = max(0,lo),min(1,hi)
+        if hi > lo:
+            yield lo,hi
+
+
+def reference_gaps(trace, groups):
+    """Measure only gaps bounded by observed copper, including across arc chords."""
+    spans = []
+    segments = []
+    offset = 0
+    for a,b in zip(trace.points, trace.points[1:]):
+        size = distance(a,b)
+        if not size:
+            continue
+        segments.append((offset,size,a,b))
+        for net,rings in groups:
+            for lo,hi in covered_intervals(a,b,rings):
+                spans.append((offset+lo*size, offset+hi*size, net))
+        offset += size
+    end,previous = 0,None
+    for lo,hi,net in sorted(spans):
+        if previous and (lo > end+1e-6 or (lo >= end-1e-6 and previous != net)):
+            middle = (end+lo)/2
+            start,size,a,b = next(seg for seg in segments if seg[0]+seg[1] >= middle)
+            yield max(0,lo-end)*.0254, between(a,b,(middle-start)/size), previous,net
+        if hi > end:
+            end,previous = hi,net
+
+
+def module_return_paths(board: Board, ground_at, reference_layers, planes=None):
+    cap_parts = [part for part in board.parts.values() if is_capacitor(part)]
     for part in board.parts.values():
         supply = regulator(part)
         if not supply:
             continue
-        pads = {part.pins.get(pad.pin, "").split("/")[0].upper():pad for pad in part.pads if pad.net}
-        inputs = {pad.net for name,pad in pads.items() if name in ("VIN","IN","VBUS")}
-        outputs = {pad.net for name,pad in pads.items() if name in ("VOUT","OUT")}
+        pads = [(pin_name(part,pad),pad) for pad in part.pads if pad.net]
+        inputs = {pad.net for name,pad in pads if name in ("VIN","IN","VBUS")}
+        outputs = {pad.net for name,pad in pads if name in ("VOUT","OUT")}
         ground = [pad for pad in part.pads if is_ground(pad.net)]
         if not ground:
             continue
         title = board.blocks.get(part.ref)
         if supply == "开关电源":
             # In a boost converter, the catch diode connects SW to the output rail.
-            switch = next((pad.net for name,pad in pads.items() if name in ("SW","LX","PHASE")), "")
+            switch = next((pad.net for name,pad in pads if name in ("SW","LX","PHASE")), "")
             for diode in board.parts.values():
                 if not re.fullmatch(r"D\d+[A-Z]?",diode.ref,re.I) or (title and board.blocks.get(diode.ref)!=title):
                     continue
                 anode = next((pad for pad in diode.pads if diode.pins.get(pad.pin, "").upper() in ("A","ANODE")),None)
                 cathode = next((pad for pad in diode.pads if diode.pins.get(pad.pin, "").upper() in ("K","CATHODE")),None)
-                if anode and cathode and anode.net == switch and cathode.net and cathode.net not in inputs:
+                if switch and anode and cathode and anode.net == switch and cathode.net and cathode.net not in inputs:
                     outputs.add(cathode.net)
 
         def ports(rails):
@@ -530,6 +545,8 @@ def module_return_paths(board: Board, ground_at, reference_layers):
             yield Finding("ground","电源输出回流距离偏长",f"{part.ref} → {cap.ref} · 地端相距 {size*.0254:.2f} 毫米",a,refs=[g.id,pad.id])
         # A continuous gap must remain on both the component layer and its reference.
         layers = (g.layer, *reference_layers(g.layer))
+        if planes is not None and not any(net == g.net for layer in layers for net,_ in planes.get(layer,())):
+            continue
         count = max(1, int(size*.0254/.15)+1)
         best = run = 0
         end = 0
@@ -546,9 +563,9 @@ def module_return_paths(board: Board, ground_at, reference_layers):
                           between(a,b,(end-best/2)/count),refs=[g.id,pad.id])
 
 
-def inspect_ground(board: Board):
+def inspect_ground(board: Board, notices=None):
     findings=[]; planes=ground_planes(board)
-    active=sorted({s.layer for s in board.shapes if s.layer in COPPER})
+    active=board.copper_stack()
     regions=[s for s in board.shapes if s.kind=="禁区"]
     domains={net for groups in planes.values() for net,_ in groups}|{p.net for part in board.parts.values() for p in part.pads if is_ground(p.net)}
     if len(domains)>1:
@@ -560,36 +577,62 @@ def inspect_ground(board: Board):
     def ground_at(point, layers):
         return {net for layer in layers for net,rings in planes.get(layer,())
                 if sum(box.contains(point) and inside(point,ring) for box,ring in rings)%2}
-    order = {layer: i for i,layer in enumerate(sorted(active,key=lambda n: (n==2,n)))}
+    adjacent = {layer: tuple(n for j,n in enumerate(active) if abs(i-j)==1)
+                for i,layer in enumerate(active)}
     def reference_layers(layer):
-        return tuple(n for n in active if layer in order and abs(order[n]-order[layer])==1)
+        return adjacent.get(layer, ())
 
-    def nets_under(point, layer):
-        return ground_at(point,reference_layers(layer))
+    missing = set()
     if planes:
-        crossed=set()
+        worst = {}
+        rails = supply_nets(board)
         for s in board.shapes:
-            if s.kind not in ("走线","圆弧") or not s.net or is_ground(s.net) or is_power(s.net) or s.net in crossed:
+            if s.kind not in ("走线","圆弧") or not s.net or is_ground(s.net) or is_power(s.net) or s.net in rails:
                 continue
-            for a,b in zip(s.points,s.points[1:]):
-                count=max(2,min(30,int(distance(a,b)/16)+1)); samples=[nets_under(between(a,b,i/count),s.layer) for i in range(count+1)]
-                if samples[0] and samples[-1] and (not all(samples) or not samples[0]&samples[-1]):
-                    findings.append(Finding("ground","信号线疑似跨回流分割",f"{s.net} · 相邻层地覆铜沿线不连续",between(a,b,.5),refs=[s.id])); crossed.add(s.net);break
+            groups = [group for layer in reference_layers(s.layer) for group in planes.get(layer,())]
+            if not groups:
+                missing.add(s.layer)
+                continue
+            for gap,at,left,right in reference_gaps(s, groups):
+                rank = (left != right, gap)
+                if s.net in worst and worst[s.net][0] >= rank:
+                    continue
+                detail = f"{s.net} · 走线层 {s.layer}"
+                if gap > 1e-6:
+                    measured = f"{gap:.2f}" if gap >= .01 else "小于 0.01"
+                    detail += f" · 相邻层地覆铜连续缺口 {measured} 毫米"
+                if left != right:
+                    detail += f" · 地网变化 {left} → {right}"
+                worst[s.net] = rank, Finding("ground","信号线疑似跨回流分割",detail,at,refs=[s.id])
+        findings.extend(item for _,item in worst.values())
     for kind,part,pad in ground_via_targets(board):
         if kind == "ground" and (gap := nearest_ground_via(board,pad)) > GROUND_VIA_MM:
             measured = f"最近 {gap:.2f} 毫米" if gap < inf else "未找到同网过孔"
             findings.append(Finding("ground","稳压器地端过孔偏远",f"{part.ref}.{pad.pin} · {pad.net} · {measured}",centroid(pad),refs=[pad.id]))
     for p in board.parts.values():
-        if not regulator(p) and not re.search(r"(?:\b(?:LDO|DCDC|DC.DC|BUCK|BOOST)\b|(?:SY808|MT3608|TLV75|LP590|AMS1117|AP2112|MP1584|TPS62|RT80|XC62|LM2596))",p.name,re.I):
+        if component_role(p) != "电源模块" and not regulator(p) and not re.search(r"(?:\b(?:LDO|DCDC|DC.DC|BUCK|BOOST)\b|(?:SY808|MT3608|TLV75|LP590|AMS1117|AP2112|MP1584|TPS62|RT80|XC62|LM2596))",p.name,re.I):
             continue
         b=Box.enclosing([v for q in p.pads for v in q.points]) if p.pads else Box.enclosing([p.at]).inflate(30)
         points=[(b.left+(b.right-b.left)*i/6,b.bottom+(b.top-b.bottom)*j/6) for i in range(7) for j in range(7)]
-        covered=sum(bool(nets_under(q,p.layer)) for q in points)/len(points)
-        near=[r for r in regions if r.box.intersects(b)]
-        if covered<.8 or near:
-            findings.append(Finding("ground","电源模块下方回流需复核",f"{p.ref} · {p.name} · 异层地覆铜采样覆盖 {covered:.0%}"+ (" · 附近存在约束区域" if near else ""),p.at))
+        layers = reference_layers(p.layer)
+        details = []
+        if any(layer in planes for layer in layers):
+            grounds = {pad.net for pad in p.pads if is_ground(pad.net)}
+            samples = [ground_at(q,layers) for q in points]
+            covered = sum(bool(nets & grounds if grounds else nets) for nets in samples)/len(samples)
+            if covered < .8:
+                domain = "/".join(sorted(grounds)) or "地"
+                details.append(f"相邻层 {domain} 覆铜采样覆盖 {covered:.0%}")
+        else:
+            missing.add(p.layer)
+        if any(r.box.intersects(b) for r in regions):
+            details.append("附近存在约束区域")
+        if details:
+            findings.append(Finding("ground","电源模块下方回流需复核"," · ".join([p.ref,p.name,*details]),p.at))
     if planes:
-        findings.extend(module_return_paths(board,ground_at,reference_layers))
+        findings.extend(module_return_paths(board,ground_at,reference_layers,planes))
+        if missing and notices is not None:
+            notices.append("层 "+"、".join(map(str,sorted(missing)))+" 未读取到相邻层地覆铜，无法判断该层参考平面连续性。")
     analog=[p for p in board.parts.values() if any(re.search(r"^(?:AGND|AVDD)",x.net,re.I) for x in p.pads)]
     noisy=[p for p in board.parts.values() if re.match(r"L\d",p.ref,re.I) or any(re.search(r"^(?:PGND|SW|LX)$",x.net,re.I) for x in p.pads)]
     for a in analog:
@@ -628,10 +671,17 @@ def inspect(board: Board, *, decouple_mm: float=5, pair_mm: float=2, angle: floa
                           refs=[turn.first.id,turn.second.id]) for turn in cross_corners(board,angle))
     issues.extend(inspect_decoupling(board,decouple_mm/.0254))
     extra,pairs=inspect_pairs(board,pair_mm); issues.extend(extra)
-    issues.extend(inspect_ground(board))
     notices=[]
+    issues.extend(inspect_ground(board, notices))
+    components = [component_summary(p) for p in board.parts.values()]
+    modules = [c for c in components if c["role"].endswith("模块")]
+    if modules:
+        pins = sum(len(c["power_inputs"]) for c in modules)
+        notices.append(f"识别到 {len(modules)} 个模块、{pins} 个外部供电脚。模块内部去耦不可见，请按规格书核对外部滤波要求。")
+    if board.ambiguous_refs:
+        notices.append("原理图位号重复或唯一 ID 冲突，未采用对应页的引脚和功能框："+"、".join(board.ambiguous_refs))
     if not any(s.kind=="覆铜" and is_ground(s.net) for s in board.shapes): notices.append("未读取到地覆铜结果，跨分割检查覆盖有限。")
     if board.unreadable: notices.append(f"{board.unreadable} 个对象或封装未完全解析；自动变更仍需在 EDA 中复核。")
     if not board.outlines: notices.append("没有识别到闭合板框；自动变更仅预览，或跳过受影响的位置。")
-    return dict(findings=[f.view() for f in issues],counts={k:sum(f.module==k for f in issues) for k in LABELS},pairs=pairs,notices=notices,
+    return dict(findings=[f.view() for f in issues],counts={k:sum(f.module==k for f in issues) for k in LABELS},pairs=pairs,notices=notices,components=components,
                 designators=dict(visible=len(designators),conflicts=sum(silk_conflicts[k] for k in ("pad","text","edge")),**silk_conflicts))
